@@ -1,7 +1,6 @@
 import java.util.Scanner;
 
 public class Dzielenie {
-
     // Stałe dla formatu IEEE 754 Double (64-bit)
     private static final int EXPONENT_BITS = 11;
     private static final int MANTISSA_BITS = 52;
@@ -118,7 +117,7 @@ public class Dzielenie {
         // 1. Oblicz znak wyniku (XOR znaków)
         long resultSign = dividend.sign ^ divisor.sign;
 
-        // 2. Oblicz wykładnik wyniku
+        // 2. Oblicz wykładnik wyniku (przed normalizacją)
         long exp1 = dividend.isDenormalized() ? 1 : dividend.exponent;
         long exp2 = divisor.isDenormalized() ? 1 : divisor.exponent;
         long resultExponent = exp1 - exp2 + BIAS;
@@ -128,20 +127,60 @@ public class Dzielenie {
         long mantissa2 = divisor.mantissa;
 
         if (!dividend.isDenormalized()) {
-            mantissa1 |= (1L << 52); // dodaj ukryty bit
+            mantissa1 |= (1L << MANTISSA_BITS); // dodaj ukryty bit
         }
         if (!divisor.isDenormalized()) {
-            mantissa2 |= (1L << 52); // dodaj ukryty bit
+            mantissa2 |= (1L << MANTISSA_BITS); // dodaj ukryty bit
         }
 
-        // 4. Wykonaj dzielenie mantys (algorytm dzielenia binarnego)
-        long resultMantissa = divideMantissas(mantissa1, mantissa2);
+        // 4. Wykonaj dzielenie mantys
+        // Algorytm: aby podzielić dwie 53-bitowe liczby (z ukrytym bitem),
+        // traktujemy je jako liczby [1.0, 2.0) i dzielimy
+        long quotient = 0;
+        long remainder = mantissa1;
+
+        // Wykonujemy dzielenie bit po bicie
+        // Potrzebujemy 53 bitów wyniku (52 mantysy + 1 ukryty bit)
+        for (int i = 0; i < 53; i++) {
+            quotient <<= 1;
+
+            // Porównaj remainder z divisorem (dzielnikiem)
+            // Jeśli remainder >= mantissa2, możemy odjąć
+            if (Long.compareUnsigned(remainder, mantissa2) >= 0) {
+                remainder -= mantissa2;
+                quotient |= 1;
+            }
+
+            // Przesuń remainder w lewo dla następnej iteracji
+            remainder <<= 1;
+        }
+
+        long resultMantissa = quotient;
 
         // 5. Normalizacja wyniku
-        // Jeśli wynik ma bit na pozycji 53, przesuwamy w prawo i zwiększamy wykładnik
-        if ((resultMantissa & (1L << 53)) != 0) {
-            resultMantissa >>>= 1;
-            resultExponent++;
+        // Po dzieleniu, wynik może wymagać normalizacji
+        // Sprawdzamy pozycję najbardziej znaczącego bitu
+
+        if (resultMantissa == 0) {
+            // Wynik to zero
+            return new IEEE754Double(resultSign == 0 ? 0.0 : -0.0);
+        }
+
+        // Znajdź pozycję MSB
+        int leadingZeros = Long.numberOfLeadingZeros(resultMantissa);
+        int msbPosition = 63 - leadingZeros;
+
+        // Chcemy aby MSB był na pozycji 52
+        if (msbPosition > 52) {
+            // Przesuwamy w prawo
+            int shift = msbPosition - 52;
+            resultMantissa >>>= shift;
+            resultExponent += shift;
+        } else if (msbPosition < 52) {
+            // Przesuwamy w lewo
+            int shift = 52 - msbPosition;
+            resultMantissa <<= shift;
+            resultExponent -= shift;
         }
 
         // Usuń ukryty bit (bit 52)
@@ -163,23 +202,30 @@ public class Dzielenie {
 
     /**
      * Dzieli dwie mantysy używając algorytmu dzielenia binarnego
+     * Obie mantysy mają już dodany ukryty bit (są 53-bitowe)
      */
     private static long divideMantissas(long dividend, long divisor) {
-        // Przeskaluj dzielną do 106 bitów (52 bity + 54 bity dla precyzji)
-        // Używamy BigInteger-like approach dla uproszczenia
+        // Aby uzyskać wynik z odpowiednią precyzją, wykonujemy dzielenie
+        // które generuje wynik z bitem na pozycji 52 lub 53
+
+        // Przesuwamy dzielną w lewo o 1 bit dla większej precyzji
+        // To daje nam "headroom" dla dzielenia
+        long shiftedDividend = dividend << 1;
 
         long quotient = 0;
-        long remainder = dividend;
 
-        // Wykonaj 54 iteracje dzielenia binarnego
+        // Wykonujemy 54 iteracje dzielenia (53 bity wyniku + 1 guard bit)
         for (int i = 0; i < 54; i++) {
             quotient <<= 1;
-            remainder <<= 1;
 
-            if (remainder >= divisor) {
-                remainder -= divisor;
+            // Porównaj shiftedDividend z divisor
+            if (Long.compareUnsigned(shiftedDividend, divisor) >= 0) {
+                shiftedDividend -= divisor;
                 quotient |= 1;
             }
+
+            // Przesuń remainder w lewo dla następnej iteracji
+            shiftedDividend <<= 1;
         }
 
         return quotient;
@@ -194,7 +240,7 @@ public class Dzielenie {
         System.out.println("  Reprezentacja binarna: " + num.toBinaryString());
         System.out.println("  Znak: " + num.sign + " (" + (num.sign == 0 ? "+" : "-") + ")");
         System.out.println("  Wykładnik: " + num.exponent + " (bias=" + BIAS + ", rzeczywisty=" + (num.exponent - BIAS) + ")");
-        System.out.println("  Mantysa: " + String.format("%52s", Long.toBinaryString(num.mantissa)).replace(' ', '0'));
+        System.out.println("  Mantysa: " + String.format("%" + MANTISSA_BITS + "s", Long.toBinaryString(num.mantissa)).replace(' ', '0'));
 
         if (num.isNaN()) {
             System.out.println("  Typ: NaN (Not a Number)");
